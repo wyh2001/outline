@@ -13,9 +13,9 @@ env:
   ORT_DIR: .ci/onnxruntime
   ORT_PKGCONFIG_DIR: .ci/pkgconfig
   ORT_ASSET_ARCHIVE: .ci/ort-assets.tgz
-  ORT_ARCHIVE: onnxruntime-linux-x64-1.27.1.tgz
-  ORT_URL: https://github.com/microsoft/onnxruntime/releases/download/v1.27.1/onnxruntime-linux-x64-1.27.1.tgz
-  ORT_SHA256: 25b1ef1fea1acd210d63f8f24dc870ad6e077795ce1f54876252c6d3803c15af
+  ORT_ARCHIVE: microsoft.ml.onnxruntime.1.27.1.nupkg
+  ORT_URL: https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.27.1/microsoft.ml.onnxruntime.1.27.1.nupkg
+  ORT_SHA256: 9359e46eba4482ded00e678c98f22b68f51bb411d7934f5516d64050edfa3383
 
 jobs:
   lint:
