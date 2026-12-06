@@ -164,8 +164,12 @@ struct OrtInferenceSession {
 impl OrtInferenceSession {
     /// Create an ONNX Runtime-backed session.
     fn new(settings: &InferenceSettings) -> OutlineResult<Self> {
-        let mut builder =
-            Session::builder()?.with_optimization_level(GraphOptimizationLevel::Level3)?;
+        let environment = match settings.ort_environment() {
+            Some(environment) => environment.clone(),
+            None => crate::runtime::environment()?,
+        };
+        let mut builder = Session::builder(&environment)?
+            .with_optimization_level(GraphOptimizationLevel::Level3)?;
         if let Some(n) = settings.intra_threads() {
             builder = builder.with_intra_threads(n)?;
         }

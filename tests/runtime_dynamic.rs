@@ -10,10 +10,15 @@ fn tiny_matte_model_runs_with_runtime_init() -> Result<(), Box<dyn std::error::E
     let runtime_path = runtime_dynamic::runtime_dylib_from_env()?;
     let model = support::tiny_matte_model_file();
 
-    let committed = outline::runtime::init_onnx_runtime_from(&runtime_path)?;
+    outline::runtime::init_onnx_runtime_from(&runtime_path)?;
+    let error = outline::runtime::init_onnx_runtime_from(&runtime_path)
+        .expect_err("explicit initialization should reject a second call");
     assert!(
-        committed,
-        "expected this test process to initialize ONNX Runtime only once"
+        matches!(
+            error,
+            outline::OutlineError::OrtEnvironmentAlreadyInitialized
+        ),
+        "expected an already-initialized error, got {error:?}"
     );
 
     runtime_dynamic::assert_tiny_matte_model_runs(model.path())?;

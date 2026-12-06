@@ -82,6 +82,9 @@ pub struct InferenceSettings {
     model_input_size: Option<ModelInputSize>,
     /// Number of intra-op threads for the inference (ORT backend).
     intra_threads: Option<usize>,
+    /// ONNX Runtime environment supplied by the caller.
+    #[cfg(feature = "backend-ort")]
+    ort_environment: Option<ort::environment::Environment>,
 }
 
 #[cfg(any(feature = "backend-ort", feature = "backend-rten"))]
@@ -95,6 +98,8 @@ impl InferenceSettings {
             output_resize_filter: FilterType::Lanczos3,
             model_input_size: None,
             intra_threads: None,
+            #[cfg(feature = "backend-ort")]
+            ort_environment: None,
         }
     }
 
@@ -128,6 +133,19 @@ impl InferenceSettings {
     /// Number of intra-op threads for the inference (ORT backend).
     pub fn intra_threads(&self) -> Option<usize> {
         self.intra_threads
+    }
+
+    /// ONNX Runtime environment supplied by the caller.
+    #[cfg(feature = "backend-ort")]
+    pub fn ort_environment(&self) -> Option<&ort::environment::Environment> {
+        self.ort_environment.as_ref()
+    }
+
+    /// Use an existing ONNX Runtime environment.
+    #[cfg(feature = "backend-ort")]
+    pub fn with_ort_environment(mut self, environment: ort::environment::Environment) -> Self {
+        self.ort_environment = Some(environment);
+        self
     }
 
     /// Set the inference backend.

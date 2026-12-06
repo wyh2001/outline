@@ -21,5 +21,14 @@ fn tiny_matte_model_runs_with_env_runtime() -> Result<(), Box<dyn std::error::Er
     );
 
     runtime_dynamic::assert_tiny_matte_model_runs(model.path())?;
+    let error = outline::runtime::init_onnx_runtime_from(&configured_runtime_path)
+        .expect_err("explicit initialization should reject an existing environment");
+    assert!(
+        matches!(
+            error,
+            outline::OutlineError::OrtEnvironmentAlreadyInitialized
+        ),
+        "expected an already-initialized error, got {error:?}"
+    );
     Ok(())
 }

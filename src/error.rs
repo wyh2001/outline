@@ -24,6 +24,10 @@ pub enum OutlineError {
     #[cfg(all(feature = "ort-load-dynamic", not(target_arch = "wasm32")))]
     #[error("ONNX Runtime dynamic loading failed: {0}")]
     OrtLoadDynamic(#[from] ort::LoadDynamicError),
+    /// ONNX Runtime environment is already initialized.
+    #[cfg(feature = "ort-load-dynamic")]
+    #[error("ONNX Runtime environment is already initialized")]
+    OrtEnvironmentAlreadyInitialized,
     /// ONNX Runtime Web failed to load its browser runtime.
     #[cfg(all(target_arch = "wasm32", feature = "backend-ort-web"))]
     #[error("ONNX Runtime Web error: {0}")]

@@ -232,6 +232,15 @@ impl Outline {
         self
     }
 
+    /// Use an existing ONNX Runtime environment.
+    /// Clears the cached session.
+    #[cfg(feature = "backend-ort")]
+    pub fn with_ort_environment(mut self, environment: ort::environment::Environment) -> Self {
+        self.settings = self.settings.with_ort_environment(environment);
+        self.cached_session = Mutex::new(None);
+        self
+    }
+
     /// Set the default parameter values for no-argument mask processing methods.
     pub fn with_mask_processing_defaults(mut self, defaults: MaskProcessingDefaults) -> Self {
         self.mask_processing_defaults = defaults;
@@ -458,6 +467,24 @@ mod tests {
             let rebuilt = outline
                 .get_or_init_cached_session()
                 .expect("should rebuild cached session after thread change");
+
+            assert!(!Arc::ptr_eq(&cached, &rebuilt));
+        }
+
+        #[cfg(feature = "backend-ort")]
+        #[test]
+        fn setting_environment_clears_cached_session() {
+            let model = tiny_onnx::tiny_matte_model_file();
+            let outline = Outline::new(model.path());
+            let cached = outline
+                .get_or_init_cached_session()
+                .expect("should initialize cached session");
+
+            let environment = crate::runtime::environment().expect("should reuse the environment");
+            let outline = outline.with_ort_environment(environment);
+            let rebuilt = outline
+                .get_or_init_cached_session()
+                .expect("should rebuild cached session after setting the environment");
 
             assert!(!Arc::ptr_eq(&cached, &rebuilt));
         }

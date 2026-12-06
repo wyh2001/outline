@@ -2,9 +2,6 @@ use std::env;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use ort::session::Session;
-use ort::value::Tensor;
-
 // CI injects a real shared library path; local runs must set it explicitly.
 pub const ENV_TEST_ORT_DYLIB: &str = "OUTLINE_TEST_ORT_DYLIB";
 
@@ -22,19 +19,10 @@ pub fn runtime_dylib_from_env() -> io::Result<PathBuf> {
 }
 
 pub fn assert_tiny_matte_model_runs(model_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let mut session = Session::builder()?.commit_from_file(model_path)?;
-    assert_eq!(session.inputs().len(), 1);
-    assert_eq!(session.outputs().len(), 1);
-
-    let input_tensor = Tensor::from_array(([1usize, 3, 2, 2], vec![0.0f32; 12]))?;
-    let outputs = session.run(ort::inputs![input_tensor])?;
-    let output = outputs[0]
-        .try_extract_array::<f32>()?
-        .iter()
-        .copied()
-        .collect::<Vec<_>>();
-
-    assert_eq!(output, vec![0.0, 0.25, 0.5, 1.0]);
+    let outline = outline::Outline::new(model_path)
+        .with_output_resize_filter(image::imageops::FilterType::Nearest);
+    let matte = outline.for_rgb_image(image::RgbImage::new(2, 2))?;
+    assert_eq!(matte.raw_matte().as_raw(), &[0, 64, 128, 255]);
     Ok(())
 }
 

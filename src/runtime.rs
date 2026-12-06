@@ -4,6 +4,29 @@
 //! downloads a prebuilt ONNX Runtime package for supported targets. Alternative strategies can be
 //! selected with crate features or build environment variables.
 
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use ort::environment::Environment;
+
+// ort allows only one environment per process (even after being dropped).
+static ENVIRONMENT: Mutex<Option<Environment>> = Mutex::new(None);
+
+/// Returns the ONNX Runtime environment, creating it if needed.
+pub(crate) fn environment() -> crate::OutlineResult<Environment> {
+    let mut cached = lock_environment();
+    if let Some(env) = cached.as_ref() {
+        return Ok(env.clone());
+    }
+    let env = ort::init().build()?;
+    *cached = Some(env.clone());
+    Ok(env)
+}
+
+/// Locks the environment cache and returns a guard to it.
+fn lock_environment() -> MutexGuard<'static, Option<Environment>> {
+    ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Runtime environment variable used by `ort` to locate a specific ONNX Runtime shared library
 /// when `ort-load-dynamic` is enabled.
 pub const ENV_ORT_DYLIB_PATH: &str = "ORT_DYLIB_PATH";
@@ -24,18 +47,19 @@ pub const ENV_ORT_PREFER_DYNAMIC_LINK: &str = "ORT_PREFER_DYNAMIC_LINK";
 /// # #[cfg(feature = "ort-load-dynamic")]
 /// # fn main() -> outline::OutlineResult<()> {
 /// let lib_path = std::env::current_exe()?.parent().unwrap().join(std::env::consts::DLL_PREFIX.to_owned() + "onnxruntime" + std::env::consts::DLL_SUFFIX);
-/// let committed = outline::runtime::init_onnx_runtime_from(&lib_path)?;
-/// assert!(committed);
+/// outline::runtime::init_onnx_runtime_from(&lib_path)?;
 /// # Ok(())
 /// # }
 /// # #[cfg(not(feature = "ort-load-dynamic"))]
 /// # fn main() {}
 /// ```
-///
-/// Returns `true` if the dynamic runtime configuration was committed, or `false` if ONNX Runtime
-/// had already been initialized earlier in the process.
 #[cfg(feature = "ort-load-dynamic")]
 #[cfg_attr(docsrs, doc(cfg(feature = "ort-load-dynamic")))]
-pub fn init_onnx_runtime_from(path: impl AsRef<std::path::Path>) -> crate::OutlineResult<bool> {
-    Ok(ort::init_from(path)?.commit())
+pub fn init_onnx_runtime_from(path: impl AsRef<std::path::Path>) -> crate::OutlineResult<()> {
+    let mut cached = lock_environment();
+    if cached.is_some() {
+        return Err(crate::OutlineError::OrtEnvironmentAlreadyInitialized);
+    }
+    *cached = Some(ort::init_from(path)?.build()?);
+    Ok(())
 }
