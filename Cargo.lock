@@ -1532,6 +1532,7 @@ dependencies = [
  "ort-web",
  "proptest",
  "rten",
+ "rten-onnx",
  "sha2",
  "tempfile",
  "thiserror",

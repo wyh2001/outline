@@ -10,10 +10,11 @@ use wasm_bindgen::prelude::*;
 
 use crate::config::{MaskProcessingDefaults, ModelInputSize};
 use crate::inference::{
-    DEFAULT_MODEL_INPUT_SPEC, ModelInputSpec, array_from_tensor_parts, extract_matte_hw,
-    infer_model_input_spec_from_dims, load_rgb_from_memory_with_orientation, prepare_model_input,
-    resize_matte_to_gray_image,
+    DEFAULT_MODEL_INPUT_SPEC, ModelInputSpec, apply_post_activation_in_place,
+    array_from_tensor_parts, extract_matte_hw, infer_model_input_spec_from_dims,
+    load_rgb_from_memory_with_orientation, prepare_model_input, resize_matte_to_gray_image,
 };
+use crate::output_activation::{PostActivation, detect_onnx_bytes_post_activation};
 use crate::{InferencedMatte, OutlineError, OutlineResult};
 
 #[wasm_bindgen]
@@ -70,6 +71,7 @@ pub struct WebOutline {
     model_input_size: Option<ModelInputSize>,
     input_resize_filter: FilterType,
     output_resize_filter: FilterType,
+    output_activation: PostActivation,
     mask_processing_defaults: MaskProcessingDefaults,
 }
 
@@ -83,6 +85,7 @@ impl fmt::Debug for WebOutline {
             .field("model_input_size", &self.model_input_size)
             .field("input_resize_filter", &self.input_resize_filter)
             .field("output_resize_filter", &self.output_resize_filter)
+            .field("output_activation", &self.output_activation)
             .field("mask_processing_defaults", &self.mask_processing_defaults)
             .finish_non_exhaustive()
     }
@@ -93,6 +96,11 @@ impl WebOutline {
     ///
     /// The URL may be relative to the page, which makes a versioned same-origin static asset a
     /// suitable model source. The browser runtime must be able to fetch the URL.
+    ///
+    /// Some models require sigmoid to convert raw scores into probabilities. This method skips
+    /// sigmoid because the model graph is unavailable when loading from a URL. Using raw scores
+    /// as probabilities can produce harsher edges and reduce fine detail. If unsure, use
+    /// [`WebOutline::from_model_bytes`].
     pub async fn from_model_url(model_url: impl AsRef<str>) -> OutlineResult<Self> {
         let model_url = model_url.as_ref();
         if model_url.trim().is_empty() {
@@ -107,13 +115,13 @@ impl WebOutline {
         let session = InferenceSession::create_from_url(model_url)
             .await
             .map_err(|error| js_error("failed to create ONNX Runtime Web session", error))?;
-        Self::from_session(session).await
+        Self::from_session(session, None).await
     }
 
     /// Load a model from in-memory ONNX bytes after initializing the browser runtime.
     ///
     /// This is useful when the application fetches and verifies a model itself before creating the
-    /// inference session.
+    /// inference session. This method attempts to detect output activation from the ONNX graph.
     pub async fn from_model_bytes(model_bytes: &[u8]) -> OutlineResult<Self> {
         if model_bytes.is_empty() {
             return Err(io::Error::new(
@@ -128,7 +136,7 @@ impl WebOutline {
         let session = InferenceSession::create_from_bytes(&bytes)
             .await
             .map_err(|error| js_error("failed to create ONNX Runtime Web session", error))?;
-        Self::from_session(session).await
+        Self::from_session(session, Some(model_bytes)).await
     }
 
     fn read_session_metadata(
@@ -140,18 +148,27 @@ impl WebOutline {
         Ok((input_name, output_name, model_input_spec))
     }
 
-    async fn from_session(session: InferenceSession) -> OutlineResult<Self> {
+    async fn from_session(
+        session: InferenceSession,
+        model_bytes: Option<&[u8]>,
+    ) -> OutlineResult<Self> {
         match Self::read_session_metadata(&session) {
-            Ok((input_name, output_name, model_input_spec)) => Ok(Self {
-                session,
-                input_name,
-                output_name,
-                model_input_spec,
-                model_input_size: None,
-                input_resize_filter: FilterType::Triangle,
-                output_resize_filter: FilterType::Lanczos3,
-                mask_processing_defaults: MaskProcessingDefaults::default(),
-            }),
+            Ok((input_name, output_name, model_input_spec)) => {
+                let output_activation = model_bytes
+                    .map(|bytes| detect_onnx_bytes_post_activation(bytes, Some(&output_name)))
+                    .unwrap_or(PostActivation::None);
+                Ok(Self {
+                    session,
+                    input_name,
+                    output_name,
+                    model_input_spec,
+                    model_input_size: None,
+                    input_resize_filter: FilterType::Triangle,
+                    output_resize_filter: FilterType::Lanczos3,
+                    output_activation,
+                    mask_processing_defaults: MaskProcessingDefaults::default(),
+                })
+            }
             Err(error) => {
                 // Preserve the metadata error that prevented construction while making a
                 // best-effort attempt to release the session that was already created.
@@ -274,7 +291,8 @@ impl WebOutline {
             })?;
         let output_dimensions = parse_output_dimensions(&output_dimensions)?;
         let output_array = array_from_tensor_parts(&output_dimensions, output_values)?;
-        let matte_hw = extract_matte_hw(output_array.view())?;
+        let mut matte_hw = extract_matte_hw(output_array.view())?;
+        apply_post_activation_in_place(&mut matte_hw, self.output_activation);
         let raw_matte = resize_matte_to_gray_image(
             &matte_hw,
             original_width,

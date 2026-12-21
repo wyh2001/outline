@@ -30,6 +30,9 @@ use crate::config::ModelInputSize;
 #[cfg(any(feature = "backend-ort", feature = "backend-rten"))]
 use crate::error::OutlineError;
 use crate::error::OutlineResult;
+use crate::output_activation::PostActivation;
+#[cfg(any(feature = "backend-ort", feature = "backend-rten"))]
+use crate::output_activation::detect_onnx_file_post_activation;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChannelLayout {
@@ -96,6 +99,17 @@ impl BackendSession {
         }
     }
 
+    fn output_activation(&self) -> PostActivation {
+        match self {
+            #[cfg(feature = "backend-ort")]
+            Self::Ort(session) => session.output_activation(),
+            #[cfg(feature = "backend-rten")]
+            Self::Rten(session) => session.output_activation(),
+            #[cfg(not(any(feature = "backend-ort", feature = "backend-rten")))]
+            _ => unreachable!("at least one inference backend feature must be enabled"),
+        }
+    }
+
     fn run_model(&self, input_array: Array4<f32>) -> OutlineResult<Array2<f32>> {
         #[cfg(not(any(feature = "backend-ort", feature = "backend-rten")))]
         let _ = &input_array;
@@ -144,7 +158,8 @@ impl CachedInferenceSession {
             settings.model_input_size(),
             settings.input_resize_filter(),
         )?;
-        let matte_hw = self.backend.run_model(input_array)?;
+        let mut matte_hw = self.backend.run_model(input_array)?;
+        apply_post_activation_in_place(&mut matte_hw, self.backend.output_activation());
         let raw_matte =
             resize_matte_to_gray_image(&matte_hw, orig_w, orig_h, settings.output_resize_filter())?;
 
@@ -158,6 +173,7 @@ impl CachedInferenceSession {
 struct OrtInferenceSession {
     session: Mutex<Session>,
     input_spec: ModelInputSpec,
+    output_activation: PostActivation,
 }
 
 #[cfg(feature = "backend-ort")]
@@ -175,15 +191,23 @@ impl OrtInferenceSession {
         }
         let session = builder.commit_from_file(settings.model_path())?;
         let input_spec = determine_model_input_spec(&session);
+        let selected_output = session.outputs().first().map(|output| output.name());
+        let output_activation =
+            detect_onnx_file_post_activation(settings.model_path(), selected_output);
 
         Ok(Self {
             session: Mutex::new(session),
             input_spec,
+            output_activation,
         })
     }
 
     fn input_spec(&self) -> ModelInputSpec {
         self.input_spec
+    }
+
+    fn output_activation(&self) -> PostActivation {
+        self.output_activation
     }
 
     /// Execute the model for one preprocessed input array while holding the session lock.
@@ -205,6 +229,7 @@ impl OrtInferenceSession {
 struct RtenInferenceSession {
     model: rten::Model,
     input_spec: ModelInputSpec,
+    output_activation: PostActivation,
 }
 
 #[cfg(feature = "backend-rten")]
@@ -212,12 +237,27 @@ impl RtenInferenceSession {
     fn new(settings: &InferenceSettings) -> OutlineResult<Self> {
         let model = rten::Model::load_file(settings.model_path())?;
         let input_spec = determine_rten_model_input_spec(&model);
+        let selected_output = model
+            .output_ids()
+            .first()
+            .and_then(|&id| model.node_info(id))
+            .and_then(|info| info.name());
+        let output_activation =
+            detect_onnx_file_post_activation(settings.model_path(), selected_output);
 
-        Ok(Self { model, input_spec })
+        Ok(Self {
+            model,
+            input_spec,
+            output_activation,
+        })
     }
 
     fn input_spec(&self) -> ModelInputSpec {
         self.input_spec
+    }
+
+    fn output_activation(&self) -> PostActivation {
+        self.output_activation
     }
 
     /// Execute the model for one preprocessed input array.
@@ -468,6 +508,14 @@ pub fn extract_matte_hw(matte: ArrayViewD<f32>) -> OutlineResult<Array2<f32>> {
     Ok(view.into_dimensionality::<Ix2>()?.to_owned())
 }
 
+pub(crate) fn apply_post_activation_in_place(matte: &mut Array2<f32>, activation: PostActivation) {
+    if matches!(activation, PostActivation::Sigmoid) {
+        for value in matte.iter_mut() {
+            *value = 1.0 / (1.0 + (-*value).exp());
+        }
+    }
+}
+
 /// Resample the matte to the requested width and height with the chosen filter and convert it to an 8-bit matte.
 pub fn resize_matte_to_gray_image(
     matte: &Array2<f32>,
@@ -580,6 +628,28 @@ mod tests {
             result.as_raw(),
             &[0, 0, 0, 0, 0, 1, 1, 64, 102, 128, 191, 255, 255, 255]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn matte_finish_sigmoid_maps_logits_to_alpha() -> OutlineResult<()> {
+        let mut matte = Array2::from_shape_vec(
+            (1, 9),
+            vec![
+                f32::NAN,
+                f32::NEG_INFINITY,
+                -10.0,
+                -1.0,
+                0.0,
+                0.5,
+                1.0,
+                10.0,
+                f32::INFINITY,
+            ],
+        )?;
+        apply_post_activation_in_place(&mut matte, PostActivation::Sigmoid);
+        let result = resize_matte_to_gray_image(&matte, 9, 1, FilterType::Nearest)?;
+        assert_eq!(result.as_raw(), &[0, 0, 0, 69, 128, 159, 186, 255, 255]);
         Ok(())
     }
 

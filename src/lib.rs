@@ -78,6 +78,7 @@ mod geometry;
 mod inference;
 mod mask;
 mod matte;
+mod output_activation;
 #[cfg(feature = "backend-ort")]
 pub mod runtime;
 mod vectorizer;

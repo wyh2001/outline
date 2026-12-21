@@ -1,5 +1,11 @@
+use std::cell::RefCell;
+
 use std::io::Write;
 
+use rten_onnx::onnx::{
+    AttributeProto, AttributeType, DataType, Dimension, GraphProto, ModelProto, NodeProto,
+    OperatorSetIdProto, TensorProto, TensorShapeProto, TypeProto, TypeProtoTensor, ValueInfoProto,
+};
 use tempfile::NamedTempFile;
 
 // Build the tiny ONNX model from source so tests do not depend on an opaque binary fixture.
@@ -150,4 +156,137 @@ pub fn tiny_matte_model_bytes() -> Vec<u8> {
     message(7, graph(), &mut out);
     message(8, opset_import(), &mut out);
     out
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+pub enum TinyConvOutput {
+    RawLogits,
+    EmbeddedSigmoid,
+}
+
+#[allow(dead_code)]
+pub fn tiny_conv_matte_model_file(output: TinyConvOutput) -> NamedTempFile {
+    let conv_out = match output {
+        TinyConvOutput::RawLogits => "matte",
+        TinyConvOutput::EmbeddedSigmoid => "conv_logits",
+    };
+
+    let const_node = NodeProto {
+        op_type: Some("Constant".to_string()),
+        output: vec!["base_logits".to_string()],
+        attribute: vec![AttributeProto {
+            name: Some("value".to_string()),
+            r#type: Some(AttributeType::TENSOR),
+            t: Some(f32_tensor(
+                "base_logits_val",
+                &[1, 1, 2, 2],
+                &[0.0, 0.25, 0.5, 1.0],
+            )),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    // Use an identity convolution to test Conv output detection.
+    let conv_node = NodeProto {
+        op_type: Some("Conv".to_string()),
+        input: vec![
+            "base_logits".to_string(),
+            "identity_weight".to_string(),
+            "identity_bias".to_string(),
+        ],
+        output: vec![conv_out.to_string()],
+        attribute: vec![
+            ints_attr("kernel_shape", &[1, 1]),
+            ints_attr("strides", &[1, 1]),
+            ints_attr("pads", &[0, 0, 0, 0]),
+            ints_attr("dilations", &[1, 1]),
+        ],
+        ..Default::default()
+    };
+
+    let mut nodes = vec![const_node, conv_node];
+    if matches!(output, TinyConvOutput::EmbeddedSigmoid) {
+        nodes.push(NodeProto {
+            op_type: Some("Sigmoid".to_string()),
+            input: vec![conv_out.to_string()],
+            output: vec!["matte".to_string()],
+            ..Default::default()
+        });
+    }
+
+    let model = ModelProto {
+        ir_version: Some(8),
+        producer_name: Some("outline-core-test".to_string()),
+        opset_import: vec![OperatorSetIdProto {
+            domain: Some(String::new()),
+            version: Some(13),
+        }],
+        graph: Some(GraphProto {
+            node: nodes,
+            initializer: vec![
+                f32_tensor("identity_weight", &[1, 1, 1, 1], &[1.0]),
+                f32_tensor("identity_bias", &[1], &[0.0]),
+            ],
+            input: vec![value_info("input", &[1, 3, 2, 2])],
+            output: vec![value_info("matte", &[1, 1, 2, 2])],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    let mut file = tempfile::Builder::new()
+        .suffix(".onnx")
+        .tempfile()
+        .expect("failed to create temporary ONNX model file");
+    let bytes = model
+        .write_buf()
+        .expect("failed to serialize temporary ONNX model");
+    file.write_all(&bytes)
+        .expect("failed to write temporary ONNX model file");
+    file.flush()
+        .expect("failed to flush temporary ONNX model file");
+    file
+}
+
+fn value_info(name: &str, dims: &[i64]) -> ValueInfoProto {
+    ValueInfoProto {
+        name: Some(name.to_string()),
+        r#type: Some(TypeProto {
+            tensor_type: Some(TypeProtoTensor {
+                elem_type: Some(DataType::FLOAT),
+                shape: Some(TensorShapeProto {
+                    dim: dims
+                        .iter()
+                        .map(|&d| Dimension {
+                            dim_value: Some(d),
+                            dim_param: None,
+                        })
+                        .collect(),
+                }),
+            }),
+            sequence: None,
+        }),
+    }
+}
+
+fn f32_tensor(name: &str, dims: &[i64], values: &[f32]) -> TensorProto {
+    let raw_data: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+    TensorProto {
+        name: Some(name.to_string()),
+        dims: dims.to_vec(),
+        data_type: Some(DataType::FLOAT),
+        raw_data: Some(RefCell::new(raw_data)),
+        ..Default::default()
+    }
+}
+
+fn ints_attr(name: &str, values: &[i64]) -> AttributeProto {
+    AttributeProto {
+        name: Some(name.to_string()),
+        ints: values.to_vec(),
+        r#type: Some(AttributeType::INTS),
+        ..Default::default()
+    }
 }
