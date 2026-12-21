@@ -200,6 +200,8 @@ pub struct MaskProcessingArgs {
         long = "blur",
         value_name = "SIGMA",
         num_args = 0..=1,
+        allow_negative_numbers = true,
+        value_parser = parse_blur_sigma,
         default_missing_value = DEFAULT_BLUR_SIGMA
     )]
     pub blur: Option<f32>,
@@ -219,6 +221,8 @@ pub struct MaskProcessingArgs {
         long = "dilate",
         value_name = "RADIUS",
         num_args = 0..=1,
+        allow_negative_numbers = true,
+        value_parser = parse_mask_radius,
         default_missing_value = DEFAULT_DILATION_RADIUS
     )]
     pub dilate: Option<f32>,
@@ -226,6 +230,8 @@ pub struct MaskProcessingArgs {
         long = "erode",
         value_name = "RADIUS",
         num_args = 0..=1,
+        allow_negative_numbers = true,
+        value_parser = parse_mask_radius,
         default_missing_value = DEFAULT_EROSION_RADIUS
     )]
     pub erode: Option<f32>,
@@ -459,6 +465,22 @@ pub enum MaskExportSource {
     Auto,
     Raw,
     Processed,
+}
+
+fn parse_blur_sigma(value: &str) -> Result<f32, &'static str> {
+    value
+        .parse::<f32>()
+        .ok()
+        .filter(|sigma| sigma.is_finite() && *sigma > 0.0)
+        .ok_or("sigma must be a finite number greater than zero")
+}
+
+fn parse_mask_radius(value: &str) -> Result<f32, &'static str> {
+    value
+        .parse::<f32>()
+        .ok()
+        .filter(|radius| radius.is_finite() && *radius >= 0.0)
+        .ok_or("radius must be a finite nonnegative number")
 }
 
 fn parse_mask_threshold(value: &str) -> Result<u8, String> {
@@ -1857,6 +1879,34 @@ mod tests {
                     assert!(cmd.trace_options.no_path_precision);
                     assert!(cmd.trace_options.path_precision.is_none());
                 }
+            }
+        }
+
+        mod blur_and_radius_parsing {
+            use super::*;
+
+            #[test]
+            fn invalid_values_are_rejected_during_parsing() {
+                for flag in ["--blur", "--dilate", "--erode"] {
+                    for value in ["-1", "NaN", "inf", "-inf"] {
+                        let err = Cli::try_parse_from(["outline", "mask", "in.png", flag, value])
+                            .unwrap_err();
+                        assert_eq!(err.exit_code(), 2, "{flag} {value}");
+                    }
+                }
+            }
+
+            #[test]
+            fn zero_is_valid_only_for_radii() {
+                let err =
+                    Cli::try_parse_from(["outline", "mask", "in.png", "--blur", "0"]).unwrap_err();
+                assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+                let cmd = parse_cmd!(
+                    ["outline", "mask", "in.png", "--dilate", "0", "--erode", "0"],
+                    Mask
+                );
+                assert_eq!(cmd.mask_processing.dilate, Some(0.0));
+                assert_eq!(cmd.mask_processing.erode, Some(0.0));
             }
         }
 
