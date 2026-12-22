@@ -18,7 +18,7 @@ use ndarray::{ArrayD, IxDyn};
 #[cfg(feature = "backend-ort")]
 use ort::session::Session;
 #[cfg(feature = "backend-ort")]
-use ort::session::builder::GraphOptimizationLevel;
+use ort::session::builder::{AutoDevicePolicy, GraphOptimizationLevel};
 #[cfg(feature = "backend-ort")]
 use ort::value::Tensor;
 
@@ -186,6 +186,10 @@ impl OrtInferenceSession {
         };
         let mut builder = Session::builder(&environment)?
             .with_optimization_level(GraphOptimizationLevel::Level3)?;
+        // Avoid automatic Core ML selection in ort rc.15 (pykeio/ort#662).
+        if settings.ort_environment().is_none() {
+            builder = builder.with_auto_device(AutoDevicePolicy::PreferCPU)?;
+        }
         if let Some(n) = settings.intra_threads() {
             builder = builder.with_intra_threads(n)?;
         }
